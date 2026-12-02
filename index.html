@@ -39,10 +39,9 @@
 
 <figure class="abertura">
   <img src="fig/abertura.svg" width="1080" height="270"
-       alt="Linha do tempo com duas faixas. Na faixa do laço principal, o decremento de pendentes lê o valor 3. A rotina de interrupção dispara, recebe um byte e grava 4. De volta ao laço, o decremento grava 2, e o byte novo deixa de ser contado.">
-  <figcaption><span class="num">Figura 1.</span> Uma interrupção que cai entre a leitura e a escrita de
-  <code>pendentes</code> faz um byte recebido deixar de ser contado. Exemplo ilustrativo, o mesmo dos
-  Códigos 1 e 2.</figcaption>
+       alt="Linha do tempo com duas faixas. Na faixa do laço principal, o teste if (evento) lê o valor 1. A rotina do temporizador dispara de novo e grava 1, o segundo aviso. De volta ao laço, evento = 0 apaga o aviso, e o segundo aviso se perde sem ser tratado.">
+  <figcaption><span class="num">Figura 1.</span> Um segundo aviso do temporizador que chega entre o teste e a
+  limpeza de <code>evento</code> é apagado sem ser tratado. Exemplo ilustrativo, o mesmo dos Códigos 1 e 2.</figcaption>
 </figure>
 
 <p class="resumo">Programas embarcados são interrompidos a todo momento por rotinas de tratamento de
@@ -93,46 +92,44 @@ tempo.</p>
 <section id="exemplo">
 <h2><span class="secnum">2</span> Um exemplo</h2>
 
-<p>A rotina da serial guarda cada byte recebido numa fila e incrementa <code>pendentes</code>. O laço
-principal trata um byte e decrementa o mesmo contador. O decremento é uma leitura seguida de uma
-escrita. Se a interrupção cai entre as duas, o incremento feito pela rotina é sobrescrito e um byte
-fica na fila sem ser contado, no padrão (R, W, W).</p>
+<p>Um temporizador dispara uma interrupção a intervalos fixos. A rotina só levanta um aviso,
+<code>evento = 1</code>, e o laço principal, quando vê o aviso, o apaga e executa a tarefa. Testar e apagar
+o aviso são dois acessos separados à mesma variável. Se o temporizador avisa de novo entre eles, o laço
+apaga um aviso que ainda não viu, e houve duas interrupções para uma só execução de <code>trata()</code>.
+O padrão é (R, W, W).</p>
 
 <div class="codigos">
 <figure class="codigo">
   <figcaption><span class="num">Código 1.</span> Com <i>race condition</i>.</figcaption>
-<pre><code>void isr_serial(void) {
-  fila[ent] = UDR0;
-  ent = (ent + 1) % N;
-  <mark class="b">pendentes++;</mark>
+<pre><code>void isr_timer(void) {
+  <mark class="b">evento = 1;</mark>
 }
 
-void laco(void) {
-  if (pendentes &gt; 0) {
-    trata(fila[sai]);
-    sai = (sai + 1) % N;
-    <mark class="a">pendentes--;</mark>
+void main(void) {
+  if (<mark class="a">evento</mark>) {
+    <mark class="a">evento = 0;</mark>
+    trata();
   }
 }</code></pre>
 </figure>
 
 <figure class="codigo">
   <figcaption><span class="num">Código 2.</span> Com mascaramento.</figcaption>
-<pre><code>void laco(void) {
-  if (pendentes &gt; 0) {
-    trata(fila[sai]);
-    sai = (sai + 1) % N;
-    <mark class="b">disable_interrupts();</mark>
-    pendentes--;
-    <mark class="b">enable_interrupts();</mark>
-  }
+<pre><code>void main(void) {
+  <mark class="b">disable_interrupts();</mark>
+  int e = evento;
+  evento = 0;
+  <mark class="b">enable_interrupts();</mark>
+  if (e) trata();
 }</code></pre>
 </figure>
 </div>
 
-<p>A correção usual é o mascaramento. O programa desabilita as interrupções antes do trecho que
-precisa ser indivisível e as reabilita depois. Um byte que chegue nesse meio-tempo fica pendente no
-hardware e é tratado assim que as interrupções voltam.</p>
+<p>A correção usual é o mascaramento. Com as interrupções desabilitadas, ler e apagar o aviso viram um
+bloco indivisível. Um disparo do temporizador nesse meio-tempo fica pendente no hardware, executa assim
+que as interrupções voltam e liga o aviso de novo, que o laço trata na volta seguinte. A cópia em
+<code>e</code> deixa a tarefa fora do trecho protegido. Este exemplo é uma versão simplificada do defeito
+real do emon32-fw (Tabela 4).</p>
 </section>
 
 <section id="ferramenta">
