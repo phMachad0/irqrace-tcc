@@ -106,9 +106,11 @@ O padrão é (R, W, W).</p>
 }
 
 void main(void) {
-  if (<mark class="a">evento</mark>) {
-    <mark class="a">evento = 0;</mark>
-    trata();
+  for (;;) {
+    if (<mark class="a">evento</mark>) {
+      <mark class="a">evento = 0;</mark>
+      trata();
+    }
   }
 }</code></pre>
 </figure>
@@ -116,11 +118,13 @@ void main(void) {
 <figure class="codigo">
   <figcaption><span class="num">Código 2.</span> Com mascaramento.</figcaption>
 <pre><code>void main(void) {
-  <mark class="b">disable_interrupts();</mark>
-  int e = evento;
-  evento = 0;
-  <mark class="b">enable_interrupts();</mark>
-  if (e) trata();
+  for (;;) {
+    <mark class="b">disable_interrupts();</mark>
+    int e = evento;
+    evento = 0;
+    <mark class="b">enable_interrupts();</mark>
+    if (e) trata();
+  }
 }</code></pre>
 </figure>
 </div>
