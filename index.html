@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecção de defeitos de concorrência em software embarcado orientado a interrupções</title>
+<meta name="description" content="Projeto de formatura da Escola Politécnica da USP. Uma análise estática e um modelo de linguagem procuram race conditions entre o programa principal e as rotinas de interrupção em C embarcado.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<a class="pular" href="#conteudo">Ir para o conteúdo</a>
+
+<header class="topo">
+  <div class="topo-interno">
+    <p class="instituicao">Projeto de Formatura 2026 · Engenharia de Computação · Escola Politécnica da USP</p>
+    <h1>Detecção de Defeitos de Concorrência em Software Embarcado Orientado a Interrupções, com Triagem e Reparo Assistidos por Modelos de Linguagem</h1>
+    <p class="autores">Lucas de Oliveira Martim e Pedro Henrique Machado Almeida</p>
+    <p class="orientador">Orientador Prof. Dr. Carlos Cugnasca · Departamento de Engenharia de Computação e Sistemas Digitais (PCS)</p>
+  </div>
+</header>
+
+<div class="pagina">
+
+<nav class="sumario" aria-label="Seções da página">
+  <p class="sumario-titulo">Nesta página</p>
+  <ol>
+    <li><a href="#problema">O problema</a></li>
+    <li><a href="#exemplo">Um exemplo</a></li>
+    <li><a href="#ferramenta">Como a ferramenta funciona</a></li>
+    <li><a href="#avaliacao">Como foi avaliada</a></li>
+    <li><a href="#resultados">Resultados</a></li>
+    <li><a href="#limitacoes">Limitações</a></li>
+    <li><a href="#monografia">Monografia e código</a></li>
+  </ol>
+</nav>
+
+<main id="conteudo">
+
+<figure class="abertura">
+  <img src="fig/abertura.svg" width="1080" height="270"
+       alt="Linha do tempo com duas faixas. Na faixa do laço principal, o decremento de pendentes lê o valor 3. A rotina de interrupção dispara, recebe um byte e grava 4. De volta ao laço, o decremento grava 2, e o byte novo deixa de ser contado.">
+  <figcaption><span class="num">Figura 1.</span> Uma interrupção que cai entre a leitura e a escrita de
+  <code>pendentes</code> faz um byte recebido deixar de ser contado. Exemplo ilustrativo, o mesmo dos
+  Códigos 1 e 2.</figcaption>
+</figure>
+
+<p class="resumo">Programas embarcados são interrompidos a todo momento por rotinas de tratamento de
+interrupção. Quando uma delas dispara entre dois acessos do programa principal a uma variável
+compartilhada, o valor pode se corromper. Este projeto construiu uma ferramenta que procura esse
+defeito em C embarcado. Uma análise estática gera os candidatos e o contexto de cada um, e um modelo
+de linguagem os ordena, explica e propõe correções, sem descartar nenhum. Só uma prova de
+impossibilidade tira um candidato do relatório.</p>
+
+<section id="problema">
+<h2><span class="secnum">1</span> O problema</h2>
+
+<p>Um microcontrolador executa um laço principal e, quando um evento externo acontece, como a chegada
+de um byte pela serial ou o fim de uma contagem do temporizador, desvia para uma rotina de interrupção
+e depois volta ao ponto em que estava. Se o laço e a rotina usam a mesma variável, o resultado passa a
+depender do instante exato em que a interrupção chega. Esse defeito é uma <i>race condition</i>, e
+neste trabalho também é chamado de violação de atomicidade.</p>
+
+<p>O defeito é descrito por uma tripla de acessos à mesma posição de memória. A<sub>1</sub> e
+A<sub>2</sub> pertencem ao fluxo interrompido, que o programador supunha indivisível, e B pertence à
+rotina que executa entre os dois. Das oito combinações de leitura (R) e escrita (W), quatro produzem um
+estado que nenhuma execução em série produziria.</p>
+
+<figure>
+  <img src="fig/padroes.svg" width="760" height="380"
+       alt="Quatro diagramas de linha do tempo, um para cada padrão. Em cada um, o laço executa A1, a interrupção executa B e o laço executa A2. Os padrões são (R, W, R), (W, W, R), (R, W, W) e (W, R, W).">
+  <figcaption><span class="num">Figura 2.</span> Os quatro padrões (A<sub>1</sub>, B, A<sub>2</sub>)
+  que quebram a atomicidade. A seta tracejada é a interrupção e o retorno ao laço.</figcaption>
+</figure>
+
+<ul class="padroes">
+  <li><b>(R, W, R)</b> as duas leituras do mesmo fluxo veem valores diferentes.</li>
+  <li><b>(R, W, W)</b> A<sub>2</sub> escreve com base numa leitura que ficou obsoleta.</li>
+  <li><b>(W, R, W)</b> a rotina enxerga um valor intermediário que não deveria existir.</li>
+  <li><b>(W, W, R)</b> A<sub>2</sub> lê o valor escrito pela rotina, e não o escrito por A<sub>1</sub>.</li>
+</ul>
+
+<p>O defeito raramente aparece em testes, porque a interrupção precisa cair num intervalo de poucas
+instruções. As ferramentas de análise estática que o procuram, como o IntRace, o NIChecker e o BMC4AV,
+emitem muitos alarmes falsos e, com uma exceção, não sugerem correções. Foram avaliadas em
+<i>benchmarks</i> com programas de um único arquivo e em código industrial fechado. Nenhuma foi
+avaliada num repositório público completo, compilado pelo próprio sistema de construção, nem em
+defeitos reais cuja correção possa ser conferida. Há trabalhos recentes que usam modelos de linguagem
+para triar e corrigir alertas de analisadores estáticos, mas todos tratam defeitos que não dependem do
+tempo.</p>
+</section>
+
+<section id="exemplo">
+<h2><span class="secnum">2</span> Um exemplo</h2>
+
+<p>A rotina da serial guarda cada byte recebido numa fila e incrementa <code>pendentes</code>. O laço
+principal trata um byte e decrementa o mesmo contador. O decremento é uma leitura seguida de uma
+escrita. Se a interrupção cai entre as duas, o incremento feito pela rotina é sobrescrito e um byte
+fica na fila sem ser contado, no padrão (R, W, W).</p>
+
+<div class="codigos">
+<figure class="codigo">
+  <figcaption><span class="num">Código 1.</span> Com <i>race condition</i>.</figcaption>
+<pre><code>void isr_serial(void) {
+  fila[ent] = UDR0;
+  ent = (ent + 1) % N;
+  <mark class="b">pendentes++;</mark>
+}
+
+void laco(void) {
+  if (pendentes &gt; 0) {
+    trata(fila[sai]);
+    sai = (sai + 1) % N;
+    <mark class="a">pendentes--;</mark>
+  }
+}</code></pre>
+</figure>
+
+<figure class="codigo">
+  <figcaption><span class="num">Código 2.</span> Com mascaramento.</figcaption>
+<pre><code>void laco(void) {
+  if (pendentes &gt; 0) {
+    trata(fila[sai]);
+    sai = (sai + 1) % N;
+    <mark class="b">disable_interrupts();</mark>
+    pendentes--;
+    <mark class="b">enable_interrupts();</mark>
+  }
+}</code></pre>
+</figure>
+</div>
+
+<p>A correção usual é o mascaramento. O programa desabilita as interrupções antes do trecho que
+precisa ser indivisível e as reabilita depois. Um byte que chegue nesse meio-tempo fica pendente no
+hardware e é tratado assim que as interrupções voltam.</p>
+</section>
+
+<section id="ferramenta">
+<h2><span class="secnum">3</span> Como a ferramenta funciona</h2>
+
+<p>A ferramenta percorre o ciclo detectar, contextualizar, triar e propor correções. A etapa estática
+roda sobre a representação intermediária do LLVM, com a análise de ponteiros da biblioteca SVF e o
+solucionador Z3.</p>
+
+<figure>
+  <img src="fig/pipeline.svg" width="640" height="400"
+       alt="Diagrama vertical do pipeline. Entrada com o código C, as rotinas declaradas e o assistente de configuração. Estágio 1 gera as triplas candidatas. Estágio 2 trata prioridade e mascaramento. Estágio 3 verifica a viabilidade do caminho com o Z3. Os estágios 2 e 3 só descartam com prova. A triagem pelo modelo ordena os candidatos em quatro grupos, explica e propõe correções, e nunca descarta. O relatório traz todos os candidatos que nenhuma prova eliminou.">
+  <figcaption><span class="num">Figura 3.</span> O pipeline. As caixas contínuas são a análise
+  estática, e a tracejada é a etapa com o modelo de linguagem.</figcaption>
+</figure>
+
+<dl class="etapas">
+  <dt>Entrada</dt>
+  <dd>O usuário declara o laço principal, as rotinas de interrupção, suas prioridades e as primitivas
+  de mascaramento da plataforma. Um assistente obtém do sistema de construção do projeto os arquivos e
+  as opções de compilação, e as extensões de cada compilador embarcado são traduzidas para C padrão.</dd>
+
+  <dt>Estágio 1, candidatos</dt>
+  <dd>Segue o desenho do IntRace. Parte de cada ponto de entrada, encontra as posições de memória
+  compartilhadas e gera as triplas que se encaixam num dos quatro padrões. Ignora deliberadamente
+  condições de desvio e estado das interrupções, para não perder defeitos. Dentro de um laço, a mesma
+  instrução pode ocupar as posições A<sub>1</sub> e A<sub>2</sub>.</dd>
+
+  <dt>Estágio 2, prioridade e mascaramento</dt>
+  <dd>Descarta candidatos cujos fluxos comprovadamente não se sobrepõem. Uma interrupção só conta como
+  mascarada se estiver desabilitada em todo caminho de A<sub>1</sub> a A<sub>2</sub> e se nenhum fluxo
+  capaz de executar nesse intervalo puder reabilitá-la.</dd>
+
+  <dt>Estágio 3, viabilidade</dt>
+  <dd>Aplica a análise de viabilidade de caminho do IntRace com o Z3. Só descarta com um veredicto de
+  insatisfazibilidade. Um resultado inconclusivo nunca é tratado como decidido.</dd>
+
+  <dt>Registro de contexto</dt>
+  <dd>Cada candidato que sobra vira um documento com as evidências para julgá-lo, como os acessos, as
+  sequências de chamadas, o estado do mascaramento em cada ponto, o código das funções envolvidas e o
+  que foi provado, declarado ou ficou desconhecido.</dd>
+
+  <dt>Triagem</dt>
+  <dd>O modelo responde a duas perguntas estreitas, se a intercalação pode acontecer e, caso possa, se
+  causa dano. Uma tabela fixa transforma as respostas num de quatro grupos (provavelmente real, incerto,
+  provavelmente benigno, provavelmente inviável), e qualquer dúvida sobe o candidato na fila. Os
+  candidatos da mesma variável são julgados numa só conversa.</dd>
+
+  <dt>Correções</dt>
+  <dd>O modelo pode propor uma correção que torne atômico todo o intervalo de A<sub>1</sub> a
+  A<sub>2</sub>, desabilitando a interrupção, estendendo uma seção crítica ou fundindo seções
+  vizinhas. Toda proposta traz uma testemunha (qual rotina dispara, em que ponto e que estado resulta),
+  conferida contra o registro de contexto.</dd>
+</dl>
+</section>
+
+<section id="avaliacao">
+<h2><span class="secnum">4</span> Como foi avaliada</h2>
+
+<ul>
+  <li><b>Racebench.</b> Um <i>benchmark</i> público de programas com interrupções. Os 31 casos simples
+  têm 53 defeitos e 33 armadilhas anotados. Armadilhas são trechos que parecem defeito e não são.</li>
+  <li><b>Suíte de 18 programas reais.</b> O gabarito registra 45 violações verdadeiras e 14 falsas.</li>
+  <li><b>Cinco defeitos reais já corrigidos</b> em projetos de <i>firmware</i> no GitHub, analisados na
+  versão com o defeito e na versão da correção (Tabela 4).</li>
+</ul>
+
+<p>A linha de base é o mesmo modelo lendo o código sem a análise estática. Nos dois
+<i>benchmarks</i>, ele recebe o código sem comentários e com nomes neutros, para analisar em vez de
+reconhecer, e lê um arquivo por chamada ou todos numa chamada só. Nos repositórios, uma sessão do
+modelo abre a cópia do projeto na versão com o defeito e só pode ler, buscar e listar arquivos. A
+triagem rodou oito vezes no Racebench e três nas outras avaliações, cada leitura direta cinco vezes e
+cada sessão nos repositórios três vezes. As tabelas trazem a execução mediana, e o texto, a faixa de
+todas. As medições foram feitas num Intel Core i3-1115G4 com 19 GB de memória.</p>
+</section>
+
+<section id="resultados">
+<h2><span class="secnum">5</span> Resultados</h2>
+
+<h3>Etapa estática</h3>
+
+<p>A etapa estática encontra todos os defeitos anotados nas duas suítes. No Racebench, das 33
+armadilhas, três nunca viram candidato, cinco caem no estágio 2 e 14 são refutadas pelo
+solucionador.</p>
+
+<div class="tabela">
+<table>
+  <caption><span class="num">Tabela 1.</span> Etapa estática nas duas suítes. Candidatos ao fim de
+  cada estágio, e defeitos e armadilhas que chegam à triagem.</caption>
+  <thead>
+    <tr><th scope="col">Suíte</th><th scope="col">Estágio 1</th><th scope="col">Estágio 2</th>
+    <th scope="col">Estágio 3</th><th scope="col">Defeitos</th><th scope="col">Armadilhas</th>
+    <th scope="col">Tempo</th></tr>
+  </thead>
+  <tbody>
+    <tr><th scope="row">Racebench</th><td>316</td><td>202</td><td>166</td><td>53/53</td><td>11/33</td><td>18 s</td></tr>
+    <tr><th scope="row">Programas reais</th><td>1.965</td><td>332</td><td>309</td><td>45/45</td><td>3/14</td><td>90 s</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>Triagem</h3>
+
+<p>A triagem não classificou como inviável nenhum defeito anotado, em nenhuma das oito execuções no
+Racebench nem das três na suíte de programas reais. No Racebench, a execução mediana mantém os 53
+defeitos no grupo provavelmente real, com três armadilhas. Na suíte de programas reais, as 45 violações
+verdadeiras ficam no grupo provavelmente real nas três execuções, com duas das 14 falsas.</p>
+
+<figure class="estreita">
+  <img src="fig/funil.svg" width="660" height="290"
+       alt="Gráfico de barras em cinco colunas, gabarito, estágio 1, estágio 2, estágio 3 e triagem. A barra de defeitos fica em 53 em todas. A barra de armadilhas cai de 33 para 30, 25, 11 e 3.">
+  <figcaption><span class="num">Figura 4.</span> Racebench. Os 53 defeitos atravessam todos os estágios,
+  e as armadilhas caem de 33 para 3. Triagem, execução mediana de oito.</figcaption>
+</figure>
+
+<p>Entre pares de execuções no Racebench, a concordância sobre os candidatos que ambas triaram fica
+entre 89,8% e 99,4%, com κ de Cohen entre 0,70 e 0,98. Uma execução faz de 80 a 84 chamadas ao
+modelo, lê de 1,57 a 2,06 milhões de <i>tokens</i> e leva de 206 a 261 s. Com uma conversa por
+candidato, a mesma triagem fazia 307 chamadas, lia 3,5 milhões de <i>tokens</i> e levava cerca de
+16 minutos, sem ganho de recall.</p>
+
+<h3>O modelo com e sem a análise estática</h3>
+
+<p>Nos <i>benchmarks</i>, a leitura direta custa uma fração do que custa a ferramenta, mas encontra
+menos defeitos e varia mais. No Racebench, em cinco execuções, a leitura arquivo a arquivo perdeu de um
+a cinco defeitos e a leitura única, de um a sete. Um defeito que a leitura direta não aponta fica fora
+do resultado, enquanto um defeito que a triagem classifica mal continua no relatório, num grupo
+inferior.</p>
+
+<div class="tabela">
+<table>
+  <caption><span class="num">Tabela 2.</span> Racebench. Execução mediana. O tempo da ferramenta é o da
+  triagem, e a etapa estática soma cerca de 18 s.</caption>
+  <thead>
+    <tr><th scope="col">Sistema</th><th scope="col">Defeitos</th><th scope="col">Armadilhas</th>
+    <th scope="col">Entrada (<i>tokens</i>)</th><th scope="col">Tempo</th></tr>
+  </thead>
+  <tbody>
+    <tr class="destaque"><th scope="row">Ferramenta</th><td>53/53</td><td>3</td><td>2,06 milhões</td><td>4 min 12 s</td></tr>
+    <tr><th scope="row">Modelo, um arquivo por chamada</th><td>48/53</td><td>6</td><td>75 mil</td><td>68 s</td></tr>
+    <tr><th scope="row">Modelo, todos os arquivos</th><td>46/53</td><td>4</td><td>19 mil</td><td>87 s</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="tabela">
+<table>
+  <caption><span class="num">Tabela 3.</span> Suíte de 18 programas reais. Execução mediana. A etapa
+  estática soma cerca de 90 s.</caption>
+  <thead>
+    <tr><th scope="col">Sistema</th><th scope="col">Violações</th><th scope="col">Falsas</th>
+    <th scope="col">Entrada (<i>tokens</i>)</th><th scope="col">Tempo</th></tr>
+  </thead>
+  <tbody>
+    <tr class="destaque"><th scope="row">Ferramenta</th><td>45/45</td><td>2/14</td><td>4,69 milhões</td><td>6 min 29 s</td></tr>
+    <tr><th scope="row">Modelo, um arquivo por chamada</th><td>44/45</td><td>6/14</td><td>78 mil</td><td>73 s</td></tr>
+    <tr><th scope="row">Modelo, todos os arquivos</th><td>34/45</td><td>2/14</td><td>47 mil</td><td>143 s</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>Defeitos reais em repositórios públicos</h3>
+
+<p>Na versão com o defeito, as triplas que o representam estão entre os candidatos nos cinco projetos,
+e a triagem as classifica como provavelmente reais nas três execuções. Na versão da correção, com a
+mesma configuração, o padrão deixa de ser gerado em três projetos e é descartado com prova em um. No
+Teacup, ele continua entre os candidatos e a triagem o classifica como provavelmente inviável. A
+ferramenta operou sobre os repositórios como estão, com quatro compiladores diferentes, sem cabeçalhos
+escritos à mão.</p>
+
+<div class="tabela larga">
+<table class="texto">
+  <caption><span class="num">Tabela 4.</span> Os cinco defeitos reais. Modelo sozinho, sessões, de três,
+  que acharam o defeito.</caption>
+  <thead>
+    <tr><th scope="col">Projeto</th><th scope="col">Processador e compilador</th>
+    <th scope="col">Encontrado e classificado como real</th><th scope="col">Na versão corrigida</th>
+    <th scope="col">Modelo sozinho</th></tr>
+  </thead>
+  <tbody>
+    <tr><th scope="row">Teacup, impressora 3D</th><td>ATmega, avr-gcc</td><td>sim</td><td>classificado como provavelmente inviável</td><td>0 de 3</td></tr>
+    <tr><th scope="row">malenki-esc, controlador de motor</th><td>ATtiny1614, avr-gcc</td><td>sim</td><td>não é gerado</td><td>0 de 3</td></tr>
+    <tr><th scope="row">emon32-fw, medidor de energia</th><td>SAMD21, GCC para ARM</td><td>sim</td><td>descartado com prova no estágio 2</td><td>0 de 3</td></tr>
+    <tr><th scope="row">scsat1-trch, supervisor de satélite</th><td>PIC16F877, XC8</td><td>sim</td><td>não é gerado</td><td>3 de 3</td></tr>
+    <tr><th scope="row">EggBot, <i>plotter</i></th><td>PIC18F46J50, C18</td><td>sim</td><td>não é gerado</td><td>0 de 3</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>No Teacup, a função chamada pelo laço principal incrementa <code>steptimeout</code> sem mascarar
+interrupções, e a rotina de passo do motor, chamada pela interrupção do temporizador, zera a mesma
+variável a cada passo. Se a interrupção cai entre a leitura e a escrita do incremento, a zeragem se
+perde, e o <i>firmware</i> pode desligar os motores enquanto eles ainda se movem.</p>
+
+<figure class="codigo largo">
+  <figcaption><span class="num">Código 3.</span> O defeito no Teacup, antes da correção. Arquivos
+  <code>clock.c</code> e <code>dda.c</code> do Teacup Firmware, versão <code>b6b5ced7be</code>.</figcaption>
+<pre><code>/* clock.c, linhas 24 a 29: chamada pelo laço principal */
+void clock_250ms() {
+	if (steptimeout &gt; (30 * 4)) {
+		power_off();
+	}
+	else if (heaters_all_off())
+		<mark class="a">steptimeout++;</mark>
+
+/* dda.c, linhas 525 a 527: em dda_step(), chamada pela interrupção
+   do temporizador */
+	if (did_step) {
+		// we stepped, reset timeout
+		<mark class="b">steptimeout = 0;</mark></code></pre>
+</figure>
+
+<p>A sessão do modelo, lendo cada repositório por conta própria, apontou de uma a quatro violações por
+caso e encontrou o defeito estudado em um dos cinco, o scsat1-trch, nas três execuções. Cada sessão
+levou de 11 a 28 s e consumiu de 18 mil a 90 mil <i>tokens</i> de entrada. A etapa estática percorre o
+código alcançável a partir de todos os pontos de entrada declarados e entregou ao modelo, nos cinco
+casos, a tripla do defeito com o contexto necessário para classificá-la.</p>
+
+<h3>Correções propostas</h3>
+
+<p>Com as correções que o modelo propôs aplicadas aos 53 defeitos do Racebench, a ferramenta deixa de
+apontar o defeito em 45 casos, com prova, e a triagem classifica os outros 8 como inviáveis. A
+conferência foi feita pela própria ferramenta, rodando de novo sobre o código corrigido.</p>
+</section>
+
+<section id="limitacoes">
+<h2><span class="secnum">6</span> Limitações</h2>
+
+<ul>
+  <li>De três a oito execuções por configuração permitem afirmar diferenças maiores que a variação
+  observada, mas não estimar essa variação com precisão.</li>
+  <li>Duas decisões sobre os gabaritos favorecem a ferramenta. Cinco armadilhas do Racebench foram
+  reetiquetadas como defeitos, cada uma com uma intercalação concreta, e num dos programas reais foi
+  admitida a preempção entre rotinas de mesma prioridade que o gabarito exige. Sem essa exceção, a etapa
+  estática chegaria a 43 das 45 violações.</li>
+  <li>Os cinco defeitos reais são estudos de caso, não uma amostra de defeitos de <i>firmware</i>, e
+  não estimam uma taxa de acerto.</li>
+  <li>Nos repositórios, o solucionador não foi executado, porque em dois projetos cada consulta
+  esgotou o limite de 120 s, e a triagem cobriu só as triplas do defeito. Depois do estágio 2 restam de dezenas a milhares
+  de candidatos por projeto, e triar todos excede a cota de uso disponível.</li>
+  <li>O modelo é acessado por assinatura, e sua versão e latência não são controladas pelo
+  experimento. Apesar dos nomes neutros, o modelo pode reconhecer a estrutura de um programa público.</li>
+  <li>Os dois casos complexos do Racebench ficaram fora, e a exclusão de reentrância é um ponto em que
+  defeitos podem escapar sem ter sido medido.</li>
+</ul>
+</section>
+
+<section id="monografia">
+<h2><span class="secnum">7</span> Monografia e código</h2>
+
+<p>A monografia completa será publicada nesta página depois da entrega. O código da ferramenta não é
+público.</p>
+</section>
+
+</main>
+
+</div>
+
+<footer class="rodape">
+  <div class="rodape-interno">
+    <p><b>Lucas de Oliveira Martim</b> e <b>Pedro Henrique Machado Almeida</b>, sob orientação do
+    Prof. Dr. Carlos Cugnasca.</p>
+    <p>Departamento de Engenharia de Computação e Sistemas Digitais, Escola Politécnica da Universidade
+    de São Paulo, 2026.</p>
+    <p class="fontes">Texto em TeX Gyre Pagella (GUST Font License), títulos em Fira Sans e código em
+    Fira Mono (SIL Open Font License).</p>
+  </div>
+</footer>
+
+</body>
+</html>

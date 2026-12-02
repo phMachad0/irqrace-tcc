@@ -1,0 +1,3 @@
+TeX Gyre Pagella: GUST Font License (https://www.gust.org.pl/projects/e-foundry/licenses)
+Fira Sans e Fira Mono: SIL Open Font License 1.1 (https://openfontlicense.org)
+Arquivos reduzidos ao alfabeto latino a partir das distribuições originais.
